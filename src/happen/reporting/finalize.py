@@ -19,10 +19,11 @@ def _write_csv(frame: pd.DataFrame, path: Path) -> None:
 
 
 def _near_groups(result: ReconciliationResult) -> pd.DataFrame:
-    """Membership is a summary; subject_pairs.csv defines the actual near points."""
+    """Summarize restored near members using the original group-table schema."""
+    columns = ["group_id", "group_size", "dataset", "subject_id", "subject_key"]
     pairs = result.near_subject_pairs
     if pairs.empty:
-        return result.final_groups.iloc[:0].copy()
+        return result.final_groups.iloc[:0][columns].copy()
     members = set(zip(pairs.dataset_a, pairs.subject_id_a))
     members.update(zip(pairs.dataset_b, pairs.subject_id_b))
     groups = result.final_groups
@@ -30,7 +31,8 @@ def _near_groups(result: ReconciliationResult) -> pd.DataFrame:
         [
             (dataset, subject) in members
             for dataset, subject in zip(groups.dataset, groups.subject_id)
-        ]
+        ],
+        columns,
     ].copy()
 
 
@@ -55,18 +57,27 @@ def finalize_identity_reports(
     near_groups = _near_groups(result)
     _write_csv(result.reviewed_subject_edges, near_dir / "subject_edges.csv")
     _write_csv(near_groups, near_dir / "subject_groups.csv")
-    _write_csv(result.near_subject_pairs, near_dir / "subject_pairs.csv")
     _write_csv(result.final_groups, combined_dir / "subject_groups.csv")
-    _write_csv(result.scan_pairs, combined_dir / "scan_pairs.csv")
-    _write_csv(result.conflicts, combined_dir / "conflicts.csv")
-    _write_csv(result.excluded_scans, combined_dir / "excluded_scans.csv")
+    for obsolete in (
+        near_dir / "subject_pairs.csv",
+        combined_dir / "scan_pairs.csv",
+        combined_dir / "excluded_scans.csv",
+    ):
+        obsolete.unlink(missing_ok=True)
+    conflicts_path = combined_dir / "conflicts.csv"
+    if result.conflicts.empty:
+        conflicts_path.unlink(missing_ok=True)
+    else:
+        _write_csv(result.conflicts, conflicts_path)
     write_near_reports(result.near_subject_pairs, near_groups, near_dir)
 
     for scope, directory in (("exact", exact_dir), ("combined", combined_dir)):
+        path = directory / "figures" / f"files_matrix_{modality}.html"
+        if scope == "exact" and path.exists():
+            continue
         figure = build_scan_matrix(
             result.scans, result.scan_pairs, modality, scope=scope
         )
-        path = directory / "figures" / f"files_matrix_{modality}.html"
         write_matrix_html(figure, path)
         print(f"[FINALIZE] {scope} scan matrix -> {path}")
     near_figure = build_subject_matrix(result.near_subject_pairs, modality)
@@ -82,7 +93,7 @@ def finalize_identity_reports(
     if not result.excluded_scans.empty:
         print(
             f"[WARN] {len(result.excluded_scans):,} scans lack saved voxel hashes; "
-            f"excluded from reconciliation. See {combined_dir / 'excluded_scans.csv'}"
+            "excluded from reconciliation."
         )
     print(
         f"[FINALIZE] {len(result.scan_pairs):,} scan pairs; "

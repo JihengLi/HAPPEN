@@ -1,4 +1,4 @@
-"""Write near-duplicate reports from explicit reconciled subject pairs."""
+"""Preserve the existing near-report tables using reconciled pair endpoints."""
 
 from __future__ import annotations
 
@@ -97,7 +97,10 @@ def _is_generated_dataset_report(path: Path) -> bool:
         return False
     if list(frame.columns) == LEGACY_DATASET_COLUMNS:
         datasets = set(frame["dataset"])
-        return len(datasets) == 1 and path.name == f"{next(iter(datasets))}.csv"
+        if len(datasets) != 1:
+            return False
+        dataset = next(iter(datasets))
+        return path.name in {f"{dataset}.csv", _dataset_filename(dataset)}
     if list(frame.columns) == PAIR_COLUMNS:
         datasets = set(frame["dataset_a"]) | set(frame["dataset_b"])
         return len(datasets) == 1 and path.name == _dataset_filename(
@@ -106,25 +109,38 @@ def _is_generated_dataset_report(path: Path) -> bool:
     return False
 
 
-def _subject_stats(pairs: pd.DataFrame) -> pd.DataFrame:
+def _members(pairs: pd.DataFrame) -> pd.DataFrame:
     rows = [
-        (getattr(row, f"dataset_{side}"), getattr(row, f"subject_key_{side}"))
+        (
+            row.group_id,
+            getattr(row, f"dataset_{side}"),
+            getattr(row, f"subject_id_{side}"),
+            getattr(row, f"subject_key_{side}"),
+        )
         for row in pairs.itertuples(index=False)
         for side in ("a", "b")
     ]
-    subjects = pd.DataFrame(rows, columns=["dataset", "subject_key"]).drop_duplicates()
+    return (
+        pd.DataFrame(rows, columns=GROUP_COLUMNS)
+        .drop_duplicates()
+        .sort_values(GROUP_COLUMNS, kind="mergesort")
+        .reset_index(drop=True)
+    )
+
+
+def _subject_stats(members: pd.DataFrame) -> pd.DataFrame:
+    subjects = members[["dataset", "subject_key"]].drop_duplicates()
     result = subjects.groupby("dataset").size().reset_index(name="n_subjects")
     return result.sort_values(
         ["n_subjects", "dataset"], ascending=[False, True], kind="mergesort"
     ).reset_index(drop=True)
 
 
-def _cross_dataset_stats(pairs: pd.DataFrame) -> pd.DataFrame:
-    rows = [
-        ("|".join(sorted((row.dataset_a, row.dataset_b))), subject_key)
-        for row in pairs.itertuples(index=False)
-        for subject_key in (row.subject_key_a, row.subject_key_b)
-    ]
+def _cross_dataset_stats(members: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for _, group in members.groupby("group_id", sort=True):
+        set_key = "|".join(sorted(set(group["dataset"])))
+        rows.extend((set_key, key) for key in group["subject_key"])
     subjects = pd.DataFrame(rows, columns=["set_key", "subject_key"]).drop_duplicates()
     result = subjects.groupby("set_key").size().reset_index(name="n_subjects")
     return result.sort_values(
@@ -137,11 +153,11 @@ def write_near_reports(
     near_groups: pd.DataFrame,
     near_dir: Path,
 ) -> None:
-    """Report only near-supported pairs, never a clique reconstructed from groups.
+    """Keep the original wide group tables and three-column dataset reports.
 
-    A group can contain exact-only pairs alongside near-supported pairs. Membership
-    alone therefore cannot be used to reconstruct the near pair set. Group data is
-    used here only to validate the identity and component of every pair endpoint.
+    Category membership comes from actual near-pair endpoints. In particular,
+    two same-dataset subjects linked only by exact evidence do not create a
+    within-dataset near report merely because both match a third subject.
     """
     pairs = _validated_pairs(near_subject_pairs, near_groups)
     near_dir = Path(near_dir)
@@ -151,18 +167,65 @@ def write_near_reports(
     within = pairs[pairs["dataset_a"] == pairs["dataset_b"]].copy()
     across = pairs[pairs["dataset_a"] != pairs["dataset_b"]].copy()
 
-    _write_csv(within, by_category / "within_datasets.csv")
-    _write_csv(across, by_category / "across_datasets.csv")
-    _write_csv(_subject_stats(within), by_stats / "within_datasets.csv")
-    _write_csv(_cross_dataset_stats(across), by_stats / "across_datasets.csv")
+    within_members, across_members = _members(within), _members(across)
+    within_rows = []
+    max_within = 0
+    for (_, dataset), group in within_members.groupby(
+        ["group_id", "dataset"], sort=True
+    ):
+        subjects = group["subject_id"].tolist()
+        max_within = max(max_within, len(subjects))
+        within_rows.append(
+            {
+                "dataset": dataset,
+                **{f"subject_id_{i}": subject for i, subject in enumerate(subjects, 1)},
+            }
+        )
+    within_columns = ["dataset", *[f"subject_id_{i}" for i in range(1, max_within + 1)]]
+    within_table = pd.DataFrame(within_rows, columns=within_columns).fillna("")
+    if not within_table.empty:
+        within_table = within_table.sort_values(
+            ["dataset", "subject_id_1"], kind="mergesort"
+        )
+    _write_csv(within_table, by_category / "within_datasets.csv")
+
+    across_rows = []
+    max_across = 1
+    for _, group in across_members.groupby("group_id", sort=True):
+        max_across = max(max_across, len(group))
+        across_rows.append(
+            {
+                column: value
+                for i, row in enumerate(group.itertuples(index=False), 1)
+                for column, value in (
+                    (f"dataset_{i}", row.dataset),
+                    (f"subject_id_{i}", row.subject_id),
+                )
+            }
+        )
+    across_columns = [
+        column
+        for i in range(1, max_across + 1)
+        for column in (f"dataset_{i}", f"subject_id_{i}")
+    ]
+    across_table = pd.DataFrame(across_rows, columns=across_columns).fillna("")
+    if not across_table.empty:
+        across_table = across_table.sort_values(
+            ["dataset_1", "subject_id_1"], kind="mergesort"
+        )
+    _write_csv(across_table, by_category / "across_datasets.csv")
+    _write_csv(_subject_stats(within_members), by_stats / "within_datasets.csv")
+    _write_csv(_cross_dataset_stats(across_members), by_stats / "across_datasets.csv")
 
     by_dataset.mkdir(parents=True, exist_ok=True)
     current_files = {
         _dataset_filename(dataset): rows
-        for dataset, rows in within.groupby("dataset_a", sort=True)
+        for dataset, rows in within_members.groupby("dataset", sort=True)
     }
     for path in by_dataset.glob("*.csv"):
         if path.name not in current_files and _is_generated_dataset_report(path):
             path.unlink()
     for filename, rows in current_files.items():
-        _write_csv(rows.reset_index(drop=True), by_dataset / filename)
+        _write_csv(
+            rows[LEGACY_DATASET_COLUMNS].reset_index(drop=True), by_dataset / filename
+        )

@@ -1,4 +1,4 @@
-"""Shared, offline duplication matrices for scans and subject records."""
+"""Scan and subject matrices using the original duplication-report layouts."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from pathlib import Path
 import pandas as pd
 import plotly.graph_objects as go
 import plotly.io as pio
+
+from .layout import build_file_figure, build_subject_figure
 
 SCAN_COLUMNS = ("dataset", "subject_id", "session_id", "candidate", "resolved_path")
 SUBJECT_COLUMNS = ("dataset", "subject_id")
@@ -70,101 +72,38 @@ def _relationship(a: tuple[str, ...], b: tuple[str, ...]) -> str:
     return "within_session"
 
 
-def _add_dataset_rulers(fig: go.Figure, records: list[tuple[str, ...]]) -> None:
-    if not records:
-        return
-    blocks: list[tuple[int, int, str]] = []
-    start = 0
-    for index in range(1, len(records) + 1):
-        if index == len(records) or records[index][0] != records[start][0]:
-            blocks.append((start, index - 1, records[start][0]))
-            start = index
-    n = len(records)
-    for first, last, dataset in blocks:
-        lower, upper = first - 0.5, last + 0.5
-        center = (first + last) / 2
-        if first:
-            fig.add_shape(
-                type="line",
-                x0=lower,
-                x1=lower,
-                y0=-0.5,
-                y1=n - 0.5,
-                line={"color": "#cccccc", "width": 0.6},
-                layer="below",
-            )
-            fig.add_shape(
-                type="line",
-                y0=lower,
-                y1=lower,
-                x0=-0.5,
-                x1=n - 0.5,
-                line={"color": "#cccccc", "width": 0.6},
-                layer="below",
-            )
-        fig.add_shape(
-            type="line",
-            xref="x",
-            yref="paper",
-            x0=lower,
-            x1=upper,
-            y0=1,
-            y1=1,
-            line={"color": "#425a78", "width": 1.2},
+def _legacy_buckets(
+    records: list[tuple[str, ...]],
+    links: list[tuple[tuple[str, ...], tuple[str, ...], str, str]],
+    *,
+    subject: bool,
+    kind: str,
+) -> dict:
+    categories = (
+        ("across_datasets", "within_dataset") if subject else tuple(RELATION_COLORS)
+    )
+    buckets = {category: {"x": [], "y": [], "custom": []} for category in categories}
+    positions = {record: index for index, record in enumerate(records)}
+    for a, b, relation, category in links:
+        if relation != kind:
+            continue
+        if positions[a] > positions[b]:
+            a, b = b, a
+        x, y = positions[a], positions[b]
+        key = (
+            "within_dataset" if subject and category == "across_subjects" else category
         )
-        fig.add_shape(
-            type="line",
-            xref="paper",
-            yref="y",
-            x0=0,
-            x1=0,
-            y0=lower,
-            y1=upper,
-            line={"color": "#425a78", "width": 1.2},
-        )
-        for edge in (lower, upper):
-            fig.add_shape(
-                type="line",
-                xref="x",
-                yref="paper",
-                x0=edge,
-                x1=edge,
-                y0=1,
-                y1=1.012,
-                line={"color": "#425a78", "width": 1.2},
-            )
-            fig.add_shape(
-                type="line",
-                xref="paper",
-                yref="y",
-                x0=-0.005,
-                x1=0,
-                y0=edge,
-                y1=edge,
-                line={"color": "#425a78", "width": 1.2},
-            )
-        fig.add_annotation(
-            xref="x",
-            yref="paper",
-            x=center,
-            y=1.015,
-            text=escape(dataset),
-            showarrow=False,
-            textangle=-45,
-            xanchor="left",
-            yanchor="bottom",
-            font={"size": 11, "color": "#1f334a"},
-        )
-        fig.add_annotation(
-            xref="paper",
-            yref="y",
-            x=-0.012,
-            y=center,
-            text=escape(dataset),
-            showarrow=False,
-            xanchor="right",
-            font={"size": 11, "color": "#1f334a"},
-        )
+        custom = [x, y, category, *a, *b]
+        if not subject:
+            custom = [x, y, category, *a[:3], *b[:3], a[3], b[3], a[4], b[4]]
+        # Metadata appears as HTML in hover text; keep its original display structure.
+        custom = [
+            escape(value) if isinstance(value, str) else value for value in custom
+        ]
+        buckets[key]["x"].append(x)
+        buckets[key]["y"].append(y)
+        buckets[key]["custom"].append(custom)
+    return buckets
 
 
 def _build_figure(
@@ -178,108 +117,56 @@ def _build_figure(
     is_subject = scope == "near"
     types = ["exact", "near"] if scope == "combined" else [scope]
     categories = list(RELATION_COLORS)[:2] if is_subject else list(RELATION_COLORS)
-    positions = {record: index for index, record in enumerate(records)}
-    buckets = {
-        (kind, category): {"x": [], "y": [], "customdata": []}
-        for kind in types
-        for category in categories
-        if kind == "exact" or category in {"across_datasets", "across_subjects"}
-    }
-    for a, b, kind, category in links:
-        if positions[a] > positions[b]:
-            a, b = b, a
-        bucket = buckets[(kind, category)]
-        bucket["x"].append(positions[a])
-        bucket["y"].append(positions[b])
-        display_a, display_b = (a, b) if is_subject else (a[:4], b[:4])
-        values = [TYPE_LABELS[kind], RELATION_LABELS[category], *display_a, *display_b]
-        bucket["customdata"].append([escape(str(value)) for value in values])
-
-    if is_subject:
-        hover = (
-            "<b>%{customdata[0]}</b><br>%{customdata[1]}<br>"
-            "A: Dataset = %{customdata[2]}, Subject ID = %{customdata[3]}<br>"
-            "B: Dataset = %{customdata[4]}, Subject ID = %{customdata[5]}<extra></extra>"
-        )
-    else:
-        hover = (
-            "<b>%{customdata[0]}</b><br>%{customdata[1]}<br>"
-            "A: Dataset = %{customdata[2]}, Subject ID = %{customdata[3]}, "
-            "Session ID = %{customdata[4]}<br>A: %{customdata[5]}<br>"
-            "B: Dataset = %{customdata[6]}, Subject ID = %{customdata[7]}, "
-            "Session ID = %{customdata[8]}<br>B: %{customdata[9]}<extra></extra>"
-        )
-    fig = go.Figure()
-    for (kind, category), bucket in buckets.items():
-        fig.add_trace(
-            go.Scattergl(
-                **bucket,
-                mode="markers",
-                visible=True,
-                name=f"{TYPE_LABELS[kind]} - {RELATION_LABELS[category]}",
-                marker={"color": RELATION_COLORS[category], "size": marker_size_px},
-                opacity=opacity,
-                hovertemplate=hover,
-                showlegend=False,
-                meta={"duplication_type": kind, "relation_category": category},
-            )
-        )
     columns = SUBJECT_COLUMNS if is_subject else SCAN_COLUMNS
-    n = len(records)
-    axis_max = max(n - 0.5, 0.5)
-    fig.update_xaxes(
-        range=[-0.5, axis_max],
-        showgrid=False,
-        zeroline=False,
-        showticklabels=False,
-    )
-    fig.update_yaxes(
-        range=[axis_max, -0.5],
-        showgrid=False,
-        zeroline=False,
-        showticklabels=False,
-        scaleanchor="x",
-        scaleratio=1,
-    )
-    _add_dataset_rulers(fig, records)
-    fig.add_shape(
-        type="rect",
-        x0=-0.5,
-        x1=axis_max,
-        y0=-0.5,
-        y1=axis_max,
-        line={"color": "#bbbbbb", "width": 1},
-        layer="below",
-    )
-    if not records:
-        fig.add_annotation(
-            text="No duplication links available",
-            x=0.5,
-            y=0.5,
-            xref="paper",
-            yref="paper",
-            showarrow=False,
-        )
-    label = "subject" if is_subject else "scan"
-    fig.update_layout(
-        title=f"{scope.capitalize()} duplication map - modality={escape(str(modality))} "
-        f"({label} x {label}; lower triangle)",
-        autosize=True,
-        margin={"l": 120, "r": 20, "t": 140, "b": 20},
-        plot_bgcolor="white",
-        paper_bgcolor="white",
-        hovermode="closest",
-        dragmode="pan",
-        uirevision=True,
+    frame = pd.DataFrame.from_records(records, columns=columns)
+    builder = build_subject_figure if is_subject else build_file_figure
+    figure = None
+    for kind in types:
+        buckets = _legacy_buckets(records, links, subject=is_subject, kind=kind)
+        current = builder(frame, modality, buckets, marker_size_px, opacity)
+        for trace in current.data:
+            trace.meta = {"duplication_type": kind, "relation_category": trace.name}
+            if scope == "combined":
+                trace.showlegend = False
+                trace.hovertemplate = (
+                    f"<b>Type: {TYPE_LABELS[kind]}</b><br>" + trace.hovertemplate
+                )
+        if figure is None:
+            figure = current
+        else:
+            figure.add_traces(current.data)
+    figure.update_layout(
         meta={
             "matrix_scope": scope,
-            "axis_level": label,
+            "axis_level": "subject" if is_subject else "scan",
             "duplication_types": types,
             "relation_categories": categories,
             "axis_records": [dict(zip(columns, record)) for record in records],
-        },
+        }
     )
-    return fig
+    if scope == "combined":
+        for group, labels in (("type", TYPE_LABELS), ("relationship", RELATION_LABELS)):
+            for key, label in labels.items():
+                figure.add_trace(
+                    go.Scattergl(
+                        x=[None],
+                        y=[None],
+                        mode="markers",
+                        name=label,
+                        marker={
+                            "color": "#000000"
+                            if group == "type"
+                            else RELATION_COLORS[key],
+                            "size": marker_size_px,
+                        },
+                        opacity=opacity,
+                        hoverinfo="skip",
+                        showlegend=True,
+                        visible=True,
+                        meta={"filter_group": group, "filter_key": key},
+                    )
+                )
+    return figure
 
 
 def build_scan_matrix(
@@ -353,6 +240,10 @@ def build_subject_matrix(
 FILTER_FUNCTION = """
 function happenMatrixVisibility(metadata, enabledTypes, enabledRelations) {
     return metadata.map(function(meta) {
+        if (meta.filter_group) {
+            var selected = meta.filter_group === 'type' ? enabledTypes : enabledRelations;
+            return selected.has(meta.filter_key) ? true : 'legendonly';
+        }
         return enabledTypes.has(meta.duplication_type) &&
                enabledRelations.has(meta.relation_category);
     });
@@ -365,83 +256,38 @@ FILTER_SCRIPT = (
 (function() {
     var graph = document.getElementById('{plot_id}');
     var settings = graph.layout.meta;
-    var typeLabels = {exact: 'Exact duplication', near: 'Near duplication'};
-    var relationLabels = {
-        across_datasets: 'Across datasets', across_subjects: 'Across subjects',
-        across_sessions: 'Across sessions', within_session: 'Within session'
-    };
-    var relationColors = {
-        across_datasets: '#d62728', across_subjects: '#ffdd00',
-        across_sessions: '#2ca02c', within_session: '#000000'
-    };
     var enabledTypes = new Set(settings.duplication_types);
     var enabledRelations = new Set(settings.relation_categories);
-    var toolbar = document.createElement('div');
-    toolbar.className = 'happen-matrix-filters';
-    toolbar.setAttribute('aria-label', 'Duplication matrix filters');
-    var buttons = [];
-    function addButton(key, label, group, selected, color) {
-        var button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = label;
-        button.setAttribute('data-filter-group', group);
-        button.setAttribute('data-filter-key', key);
-        button.style.borderColor = color;
-        function updateStyle() {
-            var active = selected.has(key);
-            button.setAttribute('aria-pressed', String(active));
-            button.style.backgroundColor = active ? color : '#ffffff';
-            button.style.color = active && ['#000000', '#d62728', '#2ca02c'].includes(color)
-                ? '#ffffff' : '#172b43';
-            button.style.opacity = active ? '1' : '0.55';
-        }
-        button.addEventListener('click', function() {
-            if (selected.has(key)) selected.delete(key); else selected.add(key);
-            updateStyle();
-            var visible = happenMatrixVisibility(
-                graph.data.map(function(trace) { return trace.meta; }),
-                enabledTypes, enabledRelations
-            );
-            Plotly.restyle(graph, {visible: visible});
-        });
-        updateStyle();
-        buttons.push(button);
-        toolbar.appendChild(button);
-    }
-    if (settings.matrix_scope === 'combined') {
-        settings.duplication_types.forEach(function(key) {
-            addButton(key, typeLabels[key], 'type', enabledTypes, '#dce6f0');
-        });
-    }
-    settings.relation_categories.forEach(function(key) {
-        addButton(key, relationLabels[key], 'relationship', enabledRelations, relationColors[key]);
+    graph.on('plotly_legendclick', function(event) {
+        var meta = graph.data[event.curveNumber].meta;
+        if (!meta || !meta.filter_group) return false;
+        var selected = meta.filter_group === 'type' ? enabledTypes : enabledRelations;
+        if (selected.has(meta.filter_key)) selected.delete(meta.filter_key);
+        else selected.add(meta.filter_key);
+        Plotly.restyle(graph, {visible: happenMatrixVisibility(
+            graph.data.map(function(trace) { return trace.meta; }),
+            enabledTypes, enabledRelations
+        )});
+        return false;
     });
-    graph.parentNode.insertBefore(toolbar, graph);
+    graph.on('plotly_legenddoubleclick', function() { return false; });
 })();
 """
 )
 
 
 def write_matrix_html(figure: go.Figure, out_html: str | Path) -> Path:
-    """Write a self-contained matrix with independent, composable filter buttons."""
+    """Write the original Plotly HTML format with native legend controls."""
     out_html = Path(out_html)
     out_html.parent.mkdir(parents=True, exist_ok=True)
-    html = pio.to_html(
+    pio.write_html(
         figure,
-        include_plotlyjs=True,
-        full_html=True,
-        div_id="happen-duplicate-matrix",
-        default_height="85vh",
-        post_script=FILTER_SCRIPT,
-        config={"scrollZoom": True, "displaylogo": False, "responsive": True},
+        out_html,
+        include_plotlyjs="cdn",
+        auto_open=False,
+        post_script=FILTER_SCRIPT
+        if figure.layout.meta["matrix_scope"] == "combined"
+        else None,
+        config={"scrollZoom": True, "displaylogo": False},
     )
-    style = """<style>
-    body { margin: 0; font-family: Arial, sans-serif; }
-    .happen-matrix-filters { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 18px 0; }
-    .happen-matrix-filters button { border: 2px solid; border-radius: 5px; padding: 7px 12px;
-        font: inherit; cursor: pointer; }
-    .happen-matrix-filters button:focus-visible { outline: 3px solid #245ca0; outline-offset: 2px; }
-    #happen-duplicate-matrix { min-height: 720px; }
-    </style>"""
-    out_html.write_text(html.replace("</head>", style + "</head>", 1), encoding="utf-8")
     return out_html
