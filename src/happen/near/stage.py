@@ -10,14 +10,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple, Union
 
+from ..reporting.finalize import finalize_identity_reports
+from ..utils.runtime_profile import RuntimeProfiler
 from .assets import build_review_assets
 from .embedding import run_embedding_inference
 from .format import build_review_table
-from .grouping import build_scan_candidates, build_subject_edges, build_subject_groups
+from .grouping import build_scan_candidates
 from .preparation import prepare_no_exact_dup
 from .retrieval import run_faiss_retrieval
-from .report import run_categorize_reports, visualize_file_matrix
-from ..utils.runtime_profile import RuntimeProfiler
 
 
 @dataclass
@@ -281,46 +281,6 @@ def finalize_near_stage_from_review(
     out_dir: Union[str, Path],
     modality: str = "T1w",
 ) -> Optional[Path]:
-    out_dir = Path(out_dir).expanduser().resolve()
-
-    near_dir = out_dir / "near"
-    review_dir = near_dir / "review"
-    review_decisions_csv = review_dir / "review_decisions.csv"
-
-    subject_edges_csv = near_dir / "subject_edges.csv"
-    subject_groups_csv = near_dir / "subject_groups.csv"
-
-    by_dataset_dir = near_dir / "by_dataset"
-    by_category_dir = near_dir / "by_category"
-    by_category_stats_dir = near_dir / "by_category_stats"
-    figures_dir = near_dir / "figures"
-
-    print("[NEAR] Post review: build subject edges")
-    build_subject_edges(
-        review_decisions_csv=review_decisions_csv,
-        out_csv=subject_edges_csv,
-    )
-
-    print("[NEAR] Post review: build subject groups")
-    build_subject_groups(
-        subject_edges_csv=subject_edges_csv,
-        out_csv=subject_groups_csv,
-    )
-
-    print("[NEAR] Post review: build reports")
-    run_categorize_reports(
-        in_csv=subject_groups_csv,
-        by_dataset_dir=by_dataset_dir,
-        by_category_dir=by_category_dir,
-        by_category_stats_dir=by_category_stats_dir,
-    )
-
-    print("[NEAR] Post review: build matrix")
-    visualize_file_matrix(
-        duplicates_csv=subject_groups_csv,
-        out_dir=figures_dir,
-        modality=modality,
-    )
-
-    print(f"[NEAR] Post review done -> {near_dir}")
-    return review_decisions_csv
+    out_dir = Path(out_dir).expanduser()
+    finalize_identity_reports(out_dir, modality)
+    return out_dir / "near" / "review" / "review_decisions.csv"

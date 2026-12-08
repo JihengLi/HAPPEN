@@ -5,18 +5,17 @@ Email: jiheng.li.1@vanderbilt.edu
 
 from __future__ import annotations
 
+import argparse
 import logging
 import tomllib
-import argparse
-
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Union
 
+from .reporting.finalize import finalize_identity_reports
 from .review_app import loader
 from .review_app.app import create_app
 from .review_app.store import DecisionStore
-from .near import finalize_near_stage_from_review
 
 
 @dataclass
@@ -203,7 +202,7 @@ def run_review_finalize(cfg: ReviewConfig) -> int:
         return 2
 
     try:
-        finalize_near_stage_from_review(
+        finalize_identity_reports(
             out_dir=cfg.out_dir,
             modality=cfg.modality,
         )

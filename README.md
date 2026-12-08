@@ -213,10 +213,11 @@ The exact stage also has two important runtime parameters:
 
 ## Results
 
-All outputs are written under `[run].out`. The two main output folders are:
+All outputs are written under `[run].out`:
 
 - `exact/`
 - `near/`
+- `combined/` (after finalize)
 
 #### Most important outputs
 
@@ -224,8 +225,13 @@ All outputs are written under `[run].out`. The two main output folders are:
 - `exact/figures/files_matrix_T1w.html`: Clear visualization of the exact duplicates.
 - `near/scan_candidates.csv`: Near-duplicate candidates for human review.
 - `near/review/review_decisions.csv` (after review): Human-in-the-loop auditing result.
-- `near/subject_groups.csv` (after finalize): Confirmed near-duplicate subject groups.
-- `near/figures/files_matrix_T1w.html` (after finalize): Clear visualization of the confirmed near duplicates.
+- `near/subject_groups.csv` and `near/subject_pairs.csv` (after finalize): Reconciled near-group membership and explicit subject pairs.
+- `near/figures/files_matrix_T1w.html` (after finalize): Near duplicates, subject × subject.
+- `combined/figures/files_matrix_T1w.html` (after finalize): Exact and near duplicates, scan × scan.
+
+Rerun `uv run --frozen python -m happen.review my_config.toml finalize` to regenerate all three matrices from saved CSVs. No preprocessing, embedding inference, or cache regeneration is needed. Finalization restores original exact-group members before applying reviewed Yes links. Same-hash scan pairs are exact; nonidentical scans in different recorded subjects of the same reconciled identity group are near. Nonidentical scans within one recorded subject are not plotted. These propagated relations are group-level inferences, not additional individually reviewed pairs.
+
+The combined matrix has independent filters for exact/near duplication and across datasets/across subjects/across sessions/within session. A point is shown only when both its type and relationship are enabled. As in the exact matrix, a missing session is grouped under within session. Near has only the first two relationship categories. Groups contradicted by a recorded No are listed in `combined/conflicts.csv`; their near expansion is withheld while exact scan facts remain visible.
 
 ### Complete list of outputs
 
@@ -264,7 +270,8 @@ All outputs are written under `[run].out`. The two main output folders are:
 - `raw_neighbors.csv`: raw FAISS retrieval results; for each scan, the top retrieved similar scans before final filtering.
 - `scan_candidates.csv`: the main near-duplicate output; final scan-level near-duplicate candidates after filtering.
 - `subject_edges.csv` (after finalize): subject-level links derived from positive human review decisions.
-- `subject_groups.csv` (after finalize): subject-level connected groups derived from those confirmed links.
+- `subject_groups.csv` (after finalize): members participating in reconciled near relationships, including restored exact-stage members.
+- `subject_pairs.csv` (after finalize): explicit near subject pairs. Use this table rather than assuming every pair in `subject_groups.csv` is near; pure-exact pairs are excluded.
 
 - `review/`: outputs used by the review tool.
   - `review_candidates.csv`: candidate pairs presented to the review interface.
@@ -275,15 +282,23 @@ All outputs are written under `[run].out`. The two main output folders are:
   - `assets/diff/`: difference images for near-duplicate scan pairs (`precompute` mode).
   - `assets/checkerboard/`: checkerboard comparison images for near-duplicate scan pairs (`precompute` mode).
 
-- `by_category/`: finalized near-duplicate outputs reorganized by duplicate type after human review.
+- `by_category/`: explicit finalized near subject pairs, reorganized by relationship after human review.
   - `within_datasets.csv`: confirmed near duplicates involving different recorded subjects within the same dataset.
   - `across_datasets.csv`: confirmed near duplicates spanning different datasets.
 
 - `by_category_stats/`: summary statistics for the two finalized near-duplicate categories above.
 
-- `by_dataset/`: finalized near-duplicate outputs reorganized by dataset. Each file contains all confirmed near-duplicate subjects that form duplicate groups within that dataset scope.
+- `by_dataset/`: finalized near subject pairs within each dataset.
 
 - `figures/`: subject-level summary figures generated from the finalized confirmed near-duplicate subject groups.
+
+#### `combined/` (after finalize)
+
+- `subject_groups.csv`: final connected identity groups from exact matches and reviewed Yes links; `status` identifies conflicted groups. `group_size` counts original recorded subjects.
+- `scan_pairs.csv`: explicit scan-level pairs with exact/near type and relationship category.
+- `conflicts.csv`: recorded No decisions contradicted by a connected group, requiring review before near expansion.
+- `excluded_scans.csv`: original scans without saved voxel hashes, excluded from reconciliation.
+- `figures/files_matrix_T1w.html`: combined scan-level matrix; hover shows duplication type and session metadata.
 
 ## Review interface
 
