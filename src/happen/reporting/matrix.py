@@ -123,13 +123,21 @@ def _build_figure(
     figure = None
     for kind in types:
         buckets = _legacy_buckets(records, links, subject=is_subject, kind=kind)
+        if scope == "combined":
+            for category, bucket in buckets.items():
+                for custom in bucket["custom"]:
+                    custom[2] = RELATION_LABELS[category]
         current = builder(frame, modality, buckets, marker_size_px, opacity)
         for trace in current.data:
             trace.meta = {"duplication_type": kind, "relation_category": trace.name}
             if scope == "combined":
                 trace.showlegend = False
                 trace.hovertemplate = (
-                    f"<b>Type: {TYPE_LABELS[kind]}</b><br>" + trace.hovertemplate
+                    f"<b>Type: {TYPE_LABELS[kind]}</b><br>"
+                    "<b>Category: %{customdata[2]}</b><br>"
+                    "<span style='font-family:monospace'>A: Dataset = %{customdata[3]}, Subject ID = %{customdata[4]}, Session ID = %{customdata[5]}<br>"
+                    "<span style='font-family:monospace'>B: Dataset = %{customdata[6]}, Subject ID = %{customdata[7]}, Session ID = %{customdata[8]}<br>"
+                    "<extra></extra>"
                 )
         if figure is None:
             figure = current
@@ -145,13 +153,14 @@ def _build_figure(
         }
     )
     if scope == "combined":
+        figure.update_layout(title_text="Duplication matrix (only lower-triangle)")
         for group, labels in (("type", TYPE_LABELS), ("relationship", RELATION_LABELS)):
             for key, label in labels.items():
                 figure.add_trace(
                     go.Scattergl(
                         x=[None],
                         y=[None],
-                        mode="markers",
+                        mode="none" if group == "type" else "markers",
                         name=label,
                         marker={
                             "color": "#000000"
